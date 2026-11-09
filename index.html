@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Assignment 5 Q3</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #222; }
+    canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+    #status { position: fixed; top: 12px; left: 12px; color: #fff; font: 16px sans-serif; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/babylonjs@9.31.3/babylon.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/babylonjs-loaders@9.31.3/babylonjs.loaders.min.js"></script>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+  <div id="status">Loading model...</div>
+
+  <script>
+    const MODEL_FILE = "q2d.glb";
+
+    // The robot walks toward the viewer, so it starts far enough away to stop in front of them.
+    const START_DISTANCE = 2.0;
+
+    const canvas = document.getElementById("canvas");
+    const status = document.getElementById("status");
+    const engine = new BABYLON.Engine(canvas, true);
+
+    async function main() {
+      const scene = new BABYLON.Scene(engine);
+      scene.clearColor = new BABYLON.Color4(0, 0, 0, 0); // Transparent, so passthrough shows behind the model
+
+      const camera = new BABYLON.FreeCamera("desktopCamera", new BABYLON.Vector3(0, 1.2, 0), scene);
+      camera.setTarget(new BABYLON.Vector3(0, 0.6, START_DISTANCE));
+      camera.minZ = 0.05;
+
+      const light = new BABYLON.HemisphericLight("light", new BABYLON.Vector3(0, 1, 0), scene);
+      light.intensity = 1.5;
+
+      // Actions start only when the controller asks for them.
+      BABYLON.SceneLoader.OnPluginActivatedObservable.addOnce((loader) => {
+        if (loader.name === "gltf") {
+          loader.animationStartMode = BABYLON.GLTFLoaderAnimationStartMode.NONE;
+        }
+      });
+
+      const result = await BABYLON.SceneLoader.ImportMeshAsync("", "./", MODEL_FILE, scene);
+
+      // The glTF export faces +Z, so turning it 180 degrees makes it face the viewer.
+      const anchor = new BABYLON.TransformNode("robotAnchor", scene);
+      anchor.position.set(0, 0, START_DISTANCE);
+      anchor.rotation.y = Math.PI;
+      result.meshes[0].parent = anchor;
+
+      // Walk comes first, followed by the facial actions.
+      const actions = [...result.animationGroups].sort(
+        (a, b) => Number(/walk/i.test(b.name)) - Number(/walk/i.test(a.name))
+      );
+      if (actions.length !== 3) {
+        throw new Error(`Expected 3 animations but found ${actions.length}: ` +
+          actions.map((a) => a.name).join(", "));
+      }
+
+      // Save each animated property's rest value so a new action does not inherit the last pose.
+      const restValues = new Map();
+      for (const action of actions) {
+        for (const { target } of action.targetedAnimations) {
+          if (!restValues.has(target)) {
+            restValues.set(target, {
+              position: target.position?.clone(),
+              rotationQuaternion: target.rotationQuaternion?.clone(),
+              scaling: target.scaling?.clone(),
+              influence: target.influence
+            });
+          }
+        }
+      }
+
+      function resetPose() {
+        for (const [target, rest] of restValues) {
+          if (rest.position) target.position.copyFrom(rest.position);
+          if (rest.rotationQuaternion) target.rotationQuaternion.copyFrom(rest.rotationQuaternion);
+          if (rest.scaling) target.scaling.copyFrom(rest.scaling);
+          if (rest.influence !== undefined) target.influence = rest.influence;
+        }
+      }
+
+      let currentIndex = -1;
+
+      function playNextAction() {
+        actions.forEach((action) => action.stop());
+        resetPose();
+        currentIndex = (currentIndex + 1) % actions.length;
+        actions[currentIndex].start(true); // Loop until the next button press
+        status.textContent = `Playing: ${actions[currentIndex].name}`;
+      }
+
+      // Space bar allows quick testing on a computer.
+      window.addEventListener("keydown", (event) => {
+        if (event.code === "Space" && !event.repeat) playNextAction();
+      });
+
+      engine.runRenderLoop(() => scene.render());
+      window.addEventListener("resize", () => engine.resize());
+
+      // A trigger press on either controller moves to the next action.
+      function bindTrigger(motionController) {
+        const trigger = motionController.getComponent("xr-standard-trigger")
+          ?? motionController.getMainComponent();
+        trigger.onButtonStateChangedObservable.add((component) => {
+          if (component.changes.pressed && component.pressed) playNextAction();
+        });
+      }
+
+      window.q3Test = { actions, playNextAction, bindTrigger, restValues, anchor, root: result.meshes[0] };
+
+      const arSupported = await BABYLON.WebXRSessionManager.IsSessionSupportedAsync("immersive-ar");
+      if (!arSupported) {
+        status.textContent = `Loaded ${actions.map((a) => a.name).join(", ")}. ` +
+          "AR is unavailable here. Press Space to test the actions.";
+        return;
+      }
+
+      const xr = await scene.createDefaultXRExperienceAsync({
+        uiOptions: { sessionMode: "immersive-ar", referenceSpaceType: "local-floor" },
+        disableTeleportation: true,
+        disablePointerSelection: true
+      });
+
+      xr.input.onControllerAddedObservable.add((controller) => {
+        controller.onMotionControllerInitObservable.add(bindTrigger);
+      });
+
+      status.textContent = "Ready. Use the headset icon at the bottom right to enter AR.";
+    }
+
+    main().catch((error) => {
+      console.error(error);
+      status.textContent = `Error: ${error.message}`;
+    });
+  </script>
+</body>
+</html>
